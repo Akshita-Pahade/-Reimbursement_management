@@ -1,44 +1,103 @@
-# 💸 ExpenseFlow — Reimbursement Management
+# ExpenseFlow — Reimbursement Management System
 
-Full-stack expense reimbursement platform: **Spring Boot 3 (Java 17+) API** + **React 19 / Vite / Tailwind v4** UI.
-Three roles (Admin, Manager, Employee) with a configurable approval engine, OCR receipt scanning and live multi-currency conversion.
+ExpenseFlow is a full-stack expense reimbursement platform. It consists of a Spring Boot REST API and a React single-page application, and supports three roles (Admin, Manager, Employee) with a configurable multi-approver workflow.
 
 ## Features
-- **Company signup** — country picker sets the company's base currency (bundled country→currency list, no flaky 3rd-party API). One admin per company.
-- **Users (admin)** — create users, assign role + manager, create a manager on the fly, "Send password" emails a random password. Forgot-password does the same.
-- **Approval rules (admin)** — per user: manager, *manager is approver* (manager reviews first), ordered approvers with *required* flags, *sequential* vs parallel, and *minimum approval percentage*.
-- **Employee view** — To submit → Waiting approval → Approved summary, Draft › Waiting approval › Approved stepper, upload a receipt (OCR via tesseract.js fills amount/date/vendor), any currency, read-only after submit, approval history log.
-- **Manager view** — approvals inbox with amounts auto-converted to the company currency at today's live rate; approve/reject with comment; history tab.
-- **Extras** — dashboard charts, notifications bell, search/filter, CSV export (formula-injection safe), admin force approve/reject, dark mode, JWT auth, validation and consistent error messages.
 
-### Approval logic
+- **Company registration** — the selected country determines the company's base currency. One admin per company.
+- **User management** — the admin creates users, assigns roles and managers, and issues randomly generated passwords by email. A forgot-password flow is also provided.
+- **Approval rules** — configured per user: manager, manager-first review, ordered approvers, required approvers, sequential or parallel review, and a minimum approval percentage.
+- **Expense lifecycle** — Draft, Waiting approval, Approved or Rejected. Submitted expenses are read-only and carry a complete approval history.
+- **Receipt capture** — receipts can be uploaded, and OCR pre-fills the amount, date and vendor.
+- **Multi-currency** — expenses may be submitted in any currency and are converted to the company currency at the current exchange rate for approvers.
+- **Approvals inbox** — approve or reject with comments, plus a history view.
+- **Administration** — company-wide expense view, forced approval or rejection, CSV export, search and filtering, in-app notifications, and light and dark themes.
+
+## Technology Stack
+
+| Layer | Technology |
+|---|---|
+| Backend | Java 17+, Spring Boot 3.5, Spring Web, Spring Data JPA (Hibernate), Spring Security, Spring Mail, Jakarta Validation |
+| Authentication | JWT (jjwt), BCrypt |
+| Database | H2 (default, file-based); PostgreSQL driver included |
+| Frontend | React 19, Vite, Tailwind CSS v4, React Router 7, Axios |
+| OCR | tesseract.js (client-side) |
+| Exchange rates | open.er-api.com |
+| Testing | JUnit 5, Spring Boot Test |
+
+## Approval Logic
+
 | Setting | Behaviour |
 |---|---|
-| Manager is approver | Manager gets the request first; others only after the manager approves. A manager rejection rejects it. |
-| Required approver | Must approve; a rejection from one auto-rejects the expense. |
-| Sequential | Approvers act one at a time in listed order. Otherwise all are asked at once. |
-| Minimum % | Share of approvers that must approve (blank = 100%). Approved once the share is met and all required approvers agreed; rejected once the share is unreachable. |
-| No rule | Goes to the employee's manager (or the admin if none). |
+| Manager is an approver | The manager reviews first. Other approvers receive the request only after the manager approves. A manager rejection rejects the request. |
+| Required approver | Must approve. A rejection from a required approver rejects the request. |
+| Sequential | Approvers act one at a time in the configured order. Otherwise, all approvers are notified at once. |
+| Minimum percentage | Share of approvers that must approve (blank means 100%). The request is approved once the share is met and all required approvers have approved, and rejected once the share can no longer be reached. |
+| No rule configured | The request is routed to the employee's manager, or to the admin if there is no manager. |
 
-## Run locally
-Requires JDK 17+, Maven 3.9+, Node 20+.
+## Getting Started
+
+### Prerequisites
+
+- JDK 17 or later
+- Maven 3.9 or later
+- Node.js 20 or later
+
+### Backend
 
 ```bash
-# 1. API (http://localhost:8080) — H2 file database, demo data seeded on first start
-cd backend && mvn spring-boot:run
-
-# 2. UI (http://localhost:5173)
-cd client && npm install && npm run dev
+cd backend
+mvn spring-boot:run
 ```
-Port 8080 busy? `PORT=8090 mvn spring-boot:run` and `API_TARGET=http://localhost:8090 npm run dev`.
 
-**Demo logins:** `admin@acme.com / admin123` · `manager@acme.com / manager123` · `john@acme.com / manager123` · `alice@acme.com / employee123`
-(Alice's rule: Sarah first → John (required) + Mitchell + Andreas in parallel, 60%.)
+The API is served at `http://localhost:8080`. On first start with an empty database, demo data is created.
 
-Emails: without SMTP, mails are printed to the API console. Set `SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD, MAIL_FROM` to send real ones.
+### Frontend
 
-## Configuration (env vars)
-`PORT`, `DATABASE_URL`/`DATABASE_USER`/`DATABASE_PASSWORD` (PostgreSQL driver included), `JWT_SECRET` (**set in production**), `CORS_ORIGINS`, `UPLOAD_DIR`, `SEED_DEMO=false`, `VITE_API_URL` (client).
+```bash
+cd client
+npm install
+npm run dev
+```
 
-## Tests
-`cd backend && mvn test` — covers the approval engine (manager-first, parallel/sequential, required, percentage, override).
+The application is served at `http://localhost:5173`.
+
+### Demo Accounts
+
+| Role | Email | Password |
+|---|---|---|
+| Admin | admin@acme.com | admin123 |
+| Manager | manager@acme.com | manager123 |
+| Approver | john@acme.com | manager123 |
+| Employee | alice@acme.com | employee123 |
+
+Demo data can be disabled by setting `SEED_DEMO=false`.
+
+## Configuration
+
+The backend is configured through environment variables.
+
+| Variable | Description | Default |
+|---|---|---|
+| `PORT` | API port | `8080` |
+| `DATABASE_URL`, `DATABASE_USER`, `DATABASE_PASSWORD` | JDBC connection settings | Local H2 file |
+| `JWT_SECRET` | Token signing secret (must be set in production) | Development value |
+| `CORS_ORIGINS` | Allowed frontend origins | `http://localhost:5173` |
+| `UPLOAD_DIR` | Receipt storage directory | `./uploads` |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM` | Outgoing email settings | Emails are written to the log |
+| `SEED_DEMO` | Create demo data on first start | `true` |
+
+The frontend reads `VITE_API_URL` at build time.
+
+## Testing
+
+```bash
+cd backend
+mvn test
+```
+
+The test suite covers the approval engine: manager-first review, parallel and sequential flows, required approvers, percentage thresholds and administrator override.
+
+## Deployment
+
+See [DEPLOYMENT.md](DEPLOYMENT.md).
