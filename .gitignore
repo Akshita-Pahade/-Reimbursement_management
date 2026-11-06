@@ -46,3 +46,12 @@ server/uploads/
 
 # Coverage
 coverage/
+
+# backend
+backend/target/
+backend/data/
+backend/uploads/
+client/dist/
+
+# interview notes
+docs/*.pdf

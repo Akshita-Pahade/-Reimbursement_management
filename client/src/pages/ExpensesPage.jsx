@@ -1,310 +1,160 @@
-import { useState, useEffect } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { ArrowRight, Download, Plus, Receipt, ScanLine, Search, Upload } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import api from '../services/api';
-import StatusBadge from '../components/StatusBadge';
+import { useToast } from '../context/ToastContext';
+import api, { errMsg } from '../services/api';
+import { Empty, PageHeader, Spinner, StatusBadge } from '../components/ui';
+import { fmtDate, money, today } from '../lib/format';
+import { scanReceipt } from '../lib/ocr';
 
-const categories = ['Food & Beverage', 'Travel', 'Software', 'Office Supplies', 'Accommodation', 'Training', 'Equipment', 'Other'];
-const currencies = [
-  { code: 'INR', label: 'INR ₹' }, { code: 'USD', label: 'USD $' }, { code: 'EUR', label: 'EUR €' },
-  { code: 'GBP', label: 'GBP £' }, { code: 'SGD', label: 'SGD S$' }, { code: 'JPY', label: 'JPY ¥' },
-];
+function Pipeline({ s }) {
+  const steps = [
+    { label: 'To submit', value: s.toSubmit, sub: `${s.draftCount} draft`, tone: 'text-muted' },
+    { label: 'Waiting approval', value: s.waitingApproval, sub: `${s.waitingCount} in review`, tone: 'text-amber' },
+    { label: 'Approved', value: s.approved, sub: `${s.approvedCount} approved`, tone: 'text-green' },
+  ];
+  return (
+    <div className="card lift mb-6 grid items-center gap-2 p-5 sm:grid-cols-[1fr_auto_1fr_auto_1fr]">
+      {steps.flatMap((x, i) => [
+        <div key={x.label} className="px-2">
+          <p className={`text-2xl font-bold tabular-nums tracking-tight ${x.tone}`}>{money(x.value, s.baseCurrency)}</p>
+          <p className="text-sm font-medium">{x.label}</p>
+          <p className="text-xs text-muted">{x.sub}</p>
+        </div>,
+        i < 2 && <ArrowRight key={`a${i}`} className="mx-auto hidden text-muted sm:block" size={20} />,
+      ])}
+    </div>
+  );
+}
 
 export default function ExpensesPage() {
   const { user } = useAuth();
-  const [expenses, setExpenses] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [showDrawer, setShowDrawer] = useState(false);
-  const [filter, setFilter] = useState('all');
-  const [form, setForm] = useState({ amount: '', currency: user?.company?.defaultCurrency || 'INR', category: 'Food & Beverage', description: '', expenseDate: new Date().toISOString().split('T')[0], remarks: '' });
-  const [receipt, setReceipt] = useState(null);
-  const [ocrState, setOcrState] = useState('idle');
-  const [submitting, setSubmitting] = useState(false);
-  const [detailDrawer, setDetailDrawer] = useState(null);
+  const toast = useToast();
+  const navigate = useNavigate();
+  const fileRef = useRef();
+  const [scope, setScope] = useState('mine');
+  const [status, setStatus] = useState('');
+  const [q, setQ] = useState('');
+  const [rows, setRows] = useState(null);
+  const [summary, setSummary] = useState(null);
+  const [scan, setScan] = useState(null); // {progress}
+  const all = scope === 'all';
 
-  useEffect(() => { fetchExpenses(); }, []);
+  const load = useCallback(() => {
+    const params = { all, status: status || undefined, q: q || undefined };
+    Promise.all([api.get('/expenses', { params }), api.get('/expenses/summary', { params: { all } })])
+      .then(([e, s]) => { setRows(e.data); setSummary(s.data); })
+      .catch((e) => toast.error(errMsg(e)));
+  }, [all, status, q, toast]);
 
-  const fetchExpenses = async () => {
-    setLoading(true);
+  useEffect(() => { const t = setTimeout(load, q ? 250 : 0); return () => clearTimeout(t); }, [load, q]);
+
+  const upload = async (file) => {
+    if (!file) return;
+    setScan({ progress: 0 });
     try {
-      const url = user?.role === 'ADMIN' ? '/expenses/all' : '/expenses';
-      const res = await api.get(url);
-      setExpenses(res.data.expenses);
-    } catch (err) { console.error(err); }
-    setLoading(false);
-  };
-
-  const filtered = filter === 'all' ? expenses : expenses.filter(e => e.status === filter.toUpperCase());
-
-  const handleOCR = async (file) => {
-    setOcrState('scanning');
-    try {
-      const fd = new FormData();
-      fd.append('receipt', file);
-      const res = await api.post('/ocr/parse', fd);
-      if (res.data.data) {
-        const d = res.data.data;
-        setForm(prev => ({
-          ...prev,
-          description: d.vendor || prev.description,
-          amount: d.amount ? String(d.amount) : prev.amount,
-          expenseDate: d.date ? new Date(d.date).toISOString().split('T')[0] : prev.expenseDate,
-        }));
+      let parsed = {};
+      if (file.type.startsWith('image/')) {
+        try { parsed = await scanReceipt(file, (p) => setScan({ progress: p })); } catch { toast.error('OCR could not read the receipt — fill the details manually.'); }
       }
-      setOcrState('done');
-    } catch (err) {
-      console.error('OCR failed:', err);
-      setOcrState('idle');
-    }
-  };
-
-  const handleFileChange = (e) => {
-    const file = e.target.files[0];
-    if (file) {
-      setReceipt(file);
-      if (file.type.startsWith('image/')) handleOCR(file);
-    }
-  };
-
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    if (!form.description) return;
-    setSubmitting(true);
-    try {
+      const { data } = await api.post('/expenses', {
+        description: parsed.vendor || file.name.replace(/\.[^.]+$/, '') || 'Receipt',
+        category: 'Miscellaneous',
+        expenseDate: parsed.date || today(),
+        amount: parsed.amount || 1,
+        currency: parsed.currency || user.company.currency,
+      });
       const fd = new FormData();
-      fd.append('amount', form.amount);
-      fd.append('currency', form.currency);
-      fd.append('category', form.category);
-      fd.append('description', form.description);
-      fd.append('expenseDate', form.expenseDate);
-      if (receipt) fd.append('receipt', receipt);
-      await api.post('/expenses', fd);
-      closeDrawer();
-      fetchExpenses();
-    } catch (err) { alert(err.response?.data?.error || 'Failed to submit'); }
-    setSubmitting(false);
+      fd.append('file', file);
+      await api.post(`/expenses/${data.id}/receipt`, fd);
+      toast.success(parsed.amount ? 'Receipt scanned — please review the details.' : 'Receipt attached — please enter the details.');
+      navigate(`/expenses/${data.id}`);
+    } catch (e) { toast.error(errMsg(e)); }
+    setScan(null);
+    fileRef.current.value = '';
   };
 
-  const closeDrawer = () => {
-    setShowDrawer(false);
-    setOcrState('idle');
-    setReceipt(null);
-    setForm({ amount: '', currency: user?.company?.defaultCurrency || 'INR', category: 'Food & Beverage', description: '', expenseDate: new Date().toISOString().split('T')[0], remarks: '' });
+  const exportCsv = async () => {
+    const r = await api.get('/expenses/export', { params: { all }, responseType: 'blob' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(r.data);
+    a.download = 'expenses.csv';
+    a.click();
+    URL.revokeObjectURL(a.href);
   };
-
-  const baseCurrency = user?.company?.defaultCurrency || 'INR';
 
   return (
-    <div>
-      {/* Header */}
-      <div className="flex items-start justify-between mb-8">
-        <div>
-          <h1 className="font-['Syne'] text-[26px] font-extrabold text-text mb-1">My Expenses</h1>
-          <p className="text-muted text-[13px]">Submit and track your reimbursements</p>
+    <>
+      <PageHeader title="Expenses" subtitle="Create, submit and track your reimbursement requests">
+        <button className="btn-secondary" onClick={exportCsv}><Download size={16} />Export</button>
+        <input ref={fileRef} type="file" accept="image/*,application/pdf" hidden onChange={(e) => upload(e.target.files[0])} />
+        <button className="btn-secondary" onClick={() => fileRef.current.click()}><Upload size={16} />Upload receipt</button>
+        <Link to="/expenses/new" className="btn-primary"><Plus size={16} />New</Link>
+      </PageHeader>
+
+      {scan && (
+        <div className="card mb-6 flex items-center gap-4 border-accent/40 bg-accent-soft p-4">
+          <ScanLine className="text-accent" />
+          <div className="flex-1">
+            <p className="font-semibold">Reading your receipt…</p>
+            <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-surface"><div className="h-full bg-accent transition-all" style={{ width: `${scan.progress}%` }} /></div>
+          </div>
         </div>
-        <div className="flex gap-3">
-          <a href="/api/expenses/export" target="_blank"
-            className="inline-flex items-center gap-2 px-5 py-3 rounded-lg text-[14px] font-semibold cursor-pointer border border-border bg-transparent text-text no-underline transition-all hover:border-accent hover:text-accent">
-            📥 Export
-          </a>
-          {(user?.role === 'EMPLOYEE' || user?.role === 'ADMIN') && (
-            <button onClick={() => setShowDrawer(true)}
-              className="inline-flex items-center gap-2 px-5 py-3 rounded-lg bg-accent text-white text-[14px] font-semibold cursor-pointer border-none transition-all hover:bg-[#6b5ee8] hover:-translate-y-px">
-              + New Expense
-            </button>
+      )}
+
+      {summary && <Pipeline s={summary} />}
+
+      <div className="card overflow-hidden">
+        <div className="flex flex-wrap items-center gap-3 border-b border-border p-4">
+          {user.role === 'ADMIN' && (
+            <div className="flex rounded-xl bg-surface2 p-1 text-sm font-medium">
+              {[['mine', 'My expenses'], ['all', 'Whole company']].map(([k, l]) => (
+                <button key={k} onClick={() => setScope(k)} className={`rounded-lg px-3 py-1.5 transition ${scope === k ? 'bg-surface text-text shadow' : 'text-muted'}`}>{l}</button>
+              ))}
+            </div>
           )}
-        </div>
-      </div>
-
-      {/* Tabs */}
-      <div className="flex bg-[#1a1a24] border border-[#2e2e3d] rounded-xl p-1.5 w-fit mb-8 gap-2">
-        {['all', 'pending', 'approved', 'rejected'].map(tab => (
-          <button key={tab} onClick={() => setFilter(tab)}
-            className={`cursor-pointer border-none transition-all whitespace-nowrap px-6 py-2 text-[13px] rounded-lg ${
-              filter === tab 
-                ? 'bg-[#7c6fff] text-white font-semibold shadow-sm' 
-                : 'bg-transparent text-[#8b8b9e] font-medium hover:text-white hover:bg-white/5'
-            }`}>
-            {tab.charAt(0).toUpperCase() + tab.slice(1)}
-          </button>
-        ))}
-      </div>
-
-      {/* Table */}
-      <div className="border border-[#2e2e3d] rounded-[16px] bg-[#1a1a24] overflow-hidden">
-        <table className="w-full text-left border-collapse">
-          <thead>
-            <tr className="border-b border-[#2e2e3d]">
-              <th className="py-4 px-6 text-[11px] font-bold text-[#6b6b7d] uppercase tracking-[1px]">Description</th>
-              <th className="py-4 px-6 text-[11px] font-bold text-[#6b6b7d] uppercase tracking-[1px]">Category</th>
-              <th className="py-4 px-6 text-[11px] font-bold text-[#6b6b7d] uppercase tracking-[1px]">Amount</th>
-              <th className="py-4 px-6 text-[11px] font-bold text-[#6b6b7d] uppercase tracking-[1px]">Date</th>
-              <th className="py-4 px-6 text-[11px] font-bold text-[#6b6b7d] uppercase tracking-[1px]">Approver</th>
-              <th className="py-4 px-6 text-[11px] font-bold text-[#6b6b7d] uppercase tracking-[1px]">Status</th>
-              <th className="py-4 px-6"></th>
-            </tr>
-          </thead>
-          <tbody>
-            {loading ? (
-              <tr><td colSpan={7} className="!text-center py-14"><div className="w-8 h-8 border-3 border-accent/30 border-t-accent rounded-full animate-spin mx-auto"></div></td></tr>
-            ) : filtered.length === 0 ? (
-              <tr><td colSpan={7} className="!text-center py-16">
-                <div className="text-[40px] mb-3">📭</div>
-                <p className="text-[13px] text-muted">No expenses found</p>
-              </td></tr>
-            ) : filtered.map(exp => (
-              <tr key={exp.id} className="border-b border-[#2e2e3d] last:border-b-0 hover:bg-white/[0.03] transition-colors">
-                <td className="py-[18px] px-6 text-[14px] font-semibold text-white">{exp.description || exp.category}</td>
-                <td className="py-[18px] px-6 text-[14px] text-[#e2e2e2]">{exp.category}</td>
-                <td className="py-[18px] px-6">
-                  <div className="text-[14px] font-medium text-white mb-0.5">
-                    {exp.currency === 'INR' ? '₹' : exp.currency === 'USD' ? '$' : exp.currency}{exp.amount.toLocaleString()}
-                  </div>
-                  <div className="text-[12px] text-[#8b8b9e]">
-                    ${(exp.amount / 84).toFixed(0)} USD
-                  </div>
-                </td>
-                <td className="py-[18px] px-6 text-[14px] text-[#e2e2e2]">{new Date(exp.expenseDate).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}</td>
-                <td className="py-[18px] px-6 text-[14px] text-[#e2e2e2]">{exp.approvalLogs?.[0]?.approver?.firstName ? `${exp.approvalLogs[0].approver.firstName} ${exp.approvalLogs[0].approver.lastName[0]}.` : '—'}</td>
-                <td className="py-[18px] px-6"><StatusBadge status={exp.status} /></td>
-                <td className="py-[18px] px-6 text-right">
-                  <button onClick={() => setDetailDrawer(exp)}
-                    className="px-4 py-1.5 rounded-[8px] border border-[#3e3e4e] bg-transparent text-white text-[13px] font-medium cursor-pointer transition-all hover:bg-white/10">
-                    View
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-
-      {/* New Expense Drawer */}
-      {showDrawer && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-[4px] z-[100] flex items-center justify-end animate-fadeIn" onClick={e => e.target === e.currentTarget && closeDrawer()}>
-          <div className="w-[520px] h-screen bg-surface border-l border-border overflow-y-auto p-8 animate-slideIn">
-            <div className="flex items-center justify-between mb-7">
-              <h2 className="font-['Syne'] text-[20px] font-extrabold text-text">New Expense</h2>
-              <button onClick={closeDrawer} className="w-8 h-8 rounded-lg bg-surface2 border border-border text-muted cursor-pointer text-[16px] flex items-center justify-center transition-all hover:text-text hover:border-text">✕</button>
-            </div>
-
-            {/* OCR Zone */}
-            <label className={`block border-2 border-dashed rounded-xl p-6 text-center mb-5 cursor-pointer transition-all ${
-              ocrState === 'done' ? 'border-green bg-green/[0.04]' : 'border-border hover:border-accent hover:bg-accent/[0.04]'
-            }`}>
-              <div className="text-[28px] mb-2">{ocrState === 'scanning' ? '⏳' : ocrState === 'done' ? '✅' : '📄'}</div>
-              <div className="text-muted text-[13px]">
-                {ocrState === 'scanning' ? 'Reading receipt...' : ocrState === 'done' ? 'Receipt scanned — fields auto-filled!' : <><span className="text-accent2">Scan receipt</span> — OCR will auto-fill fields</>}
-              </div>
-              <input type="file" accept="image/*,.pdf" onChange={handleFileChange} className="hidden" />
-            </label>
-
-            <form onSubmit={handleSubmit}>
-              <div className="grid grid-cols-2 gap-4">
-                <div className="col-span-2 mb-4">
-                  <label className="block text-[12px] font-medium text-muted mb-2 uppercase tracking-[0.5px]">Description</label>
-                  <input type="text" value={form.description} onChange={e => setForm({...form, description: e.target.value})}
-                    className="w-full bg-surface2 border border-border rounded-lg text-text py-3 px-4 text-[14px] outline-none focus:border-accent" placeholder="e.g. Team lunch at The Table" required />
-                </div>
-
-                <div className="mb-4">
-                  <label className="block text-[12px] font-medium text-muted mb-2 uppercase tracking-[0.5px]">Category</label>
-                  <select value={form.category} onChange={e => setForm({...form, category: e.target.value})}
-                    className="w-full bg-surface2 border border-border rounded-lg text-text py-3 px-4 text-[14px] outline-none focus:border-accent appearance-none">
-                    {categories.map(c => <option key={c} value={c}>{c}</option>)}
-                  </select>
-                </div>
-
-                <div className="mb-4">
-                  <label className="block text-[12px] font-medium text-muted mb-2 uppercase tracking-[0.5px]">Expense Date</label>
-                  <input type="date" value={form.expenseDate} onChange={e => setForm({...form, expenseDate: e.target.value})}
-                    className="w-full bg-surface2 border border-border rounded-lg text-text py-3 px-4 text-[14px] outline-none focus:border-accent" required />
-                </div>
-
-                <div className="mb-4">
-                  <label className="block text-[12px] font-medium text-muted mb-2 uppercase tracking-[0.5px]">Currency</label>
-                  <select value={form.currency} onChange={e => setForm({...form, currency: e.target.value})}
-                    className="w-full bg-surface2 border border-border rounded-lg text-text py-3 px-4 text-[14px] outline-none focus:border-accent appearance-none">
-                    {currencies.map(c => <option key={c.code} value={c.code}>{c.label}</option>)}
-                  </select>
-                </div>
-
-                <div className="mb-4">
-                  <label className="block text-[12px] font-medium text-muted mb-2 uppercase tracking-[0.5px]">Total Amount</label>
-                  <input type="number" step="0.01" value={form.amount} onChange={e => setForm({...form, amount: e.target.value})}
-                    className="w-full bg-surface2 border border-border rounded-lg text-text py-3 px-4 text-[14px] outline-none focus:border-accent" placeholder="0.00" required />
-                </div>
-
-                {form.amount && form.currency !== baseCurrency && (
-                  <div className="col-span-2 mb-4">
-                    <p className="text-[12px] text-muted">Converted: <span className="text-accent2 font-semibold">≈ {baseCurrency} (at today's rate)</span></p>
-                  </div>
-                )}
-
-                <div className="col-span-2 mb-4">
-                  <label className="block text-[12px] font-medium text-muted mb-2 uppercase tracking-[0.5px]">Remarks</label>
-                  <textarea value={form.remarks} onChange={e => setForm({...form, remarks: e.target.value})} rows={3}
-                    className="w-full bg-surface2 border border-border rounded-lg text-text py-3 px-4 text-[14px] outline-none focus:border-accent resize-y min-h-[80px]"
-                    placeholder="Any additional context..." />
-                </div>
-              </div>
-
-              <div className="flex gap-3 mt-6">
-                <button type="button" onClick={closeDrawer}
-                  className="flex-1 py-3 rounded-lg bg-transparent border border-border text-text text-[14px] font-semibold cursor-pointer transition-all hover:border-accent hover:text-accent">Cancel</button>
-                <button type="submit" disabled={submitting}
-                  className="flex-1 py-3 rounded-lg bg-accent text-white text-[14px] font-semibold cursor-pointer border-none transition-all hover:bg-[#6b5ee8] disabled:opacity-50">
-                  {submitting ? 'Submitting...' : 'Submit Expense'}
-                </button>
-              </div>
-            </form>
+          <div className="relative min-w-48 flex-1">
+            <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
+            <input className="input !pl-9" placeholder="Search description, category, person…" value={q} onChange={(e) => setQ(e.target.value)} />
           </div>
+          <select className="input !w-auto" value={status} onChange={(e) => setStatus(e.target.value)}>
+            <option value="">All statuses</option>
+            <option value="DRAFT">Draft</option>
+            <option value="WAITING_APPROVAL">Waiting approval</option>
+            <option value="APPROVED">Approved</option>
+            <option value="REJECTED">Rejected</option>
+          </select>
         </div>
-      )}
 
-      {/* Detail Drawer */}
-      {detailDrawer && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-[4px] z-[100] flex items-center justify-end animate-fadeIn" onClick={e => e.target === e.currentTarget && setDetailDrawer(null)}>
-          <div className="w-[520px] h-screen bg-surface border-l border-border overflow-y-auto p-8 animate-slideIn">
-            <div className="flex items-center justify-between mb-7">
-              <h2 className="font-['Syne'] text-[20px] font-extrabold text-text">{detailDrawer.description || detailDrawer.category}</h2>
-              <button onClick={() => setDetailDrawer(null)} className="w-8 h-8 rounded-lg bg-surface2 border border-border text-muted cursor-pointer text-[16px] flex items-center justify-center transition-all hover:text-text hover:border-text">✕</button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-5 mb-6">
-              <div><div className="text-[11px] uppercase tracking-[0.5px] text-muted mb-1">Category</div><div className="text-[14px] text-text">{detailDrawer.category}</div></div>
-              <div><div className="text-[11px] uppercase tracking-[0.5px] text-muted mb-1">Date</div><div className="text-[14px] text-text">{new Date(detailDrawer.expenseDate).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}</div></div>
-              <div>
-                <div className="text-[11px] uppercase tracking-[0.5px] text-muted mb-1">Amount</div>
-                <div className="text-[20px] font-bold text-text">{detailDrawer.currency} {detailDrawer.amount.toLocaleString()}</div>
-                {detailDrawer.convertedAmount && detailDrawer.currency !== detailDrawer.baseCurrency && (
-                  <span className="text-[13px] text-accent2">{detailDrawer.baseCurrency} {detailDrawer.convertedAmount.toLocaleString()}</span>
-                )}
-              </div>
-              <div><div className="text-[11px] uppercase tracking-[0.5px] text-muted mb-1">Status</div><div className="mt-1.5"><StatusBadge status={detailDrawer.status} /></div></div>
-              {detailDrawer.receiptUrl && (
-                <div className="col-span-2"><div className="text-[11px] uppercase tracking-[0.5px] text-muted mb-1">Receipt</div><a href={detailDrawer.receiptUrl} target="_blank" rel="noreferrer" className="text-accent2 text-[14px]">View Receipt →</a></div>
-              )}
-            </div>
-
-            {/* Approval Trail */}
-            {detailDrawer.approvalLogs?.length > 0 && (
-              <div className="ef-table-wrap mt-5">
-                <div className="py-3.5 px-5 border-b border-border text-[12px] font-semibold uppercase tracking-[0.5px] text-muted">Approval Trail</div>
-                {detailDrawer.approvalLogs.map((log, i) => (
-                  <div key={i} className="flex items-center py-3.5 px-5 border-b border-border last:border-b-0 gap-4">
-                    <div className="w-7 h-7 rounded-full bg-gradient-to-br from-[#6b5ee8] to-accent2 flex items-center justify-center text-[11px] font-bold text-white shrink-0">
-                      {log.approver?.firstName?.[0]}
-                    </div>
-                    <div className="flex-1 text-[13px] font-medium text-text">{log.approver?.firstName} {log.approver?.lastName}</div>
-                    <StatusBadge status={log.action} />
-                    <div className="text-[11px] text-muted">{new Date(log.createdAt).toLocaleString()}</div>
-                  </div>
+        {!rows ? <Spinner /> : rows.length === 0 ? (
+          <Empty icon={Receipt} title="No expenses found" hint="Create a new expense, or upload a receipt and let OCR fill it in.">
+            <Link to="/expenses/new" className="btn-primary mt-3"><Plus size={16} />New expense</Link>
+          </Empty>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[760px]">
+              <thead className="border-b border-border bg-surface2/50">
+                <tr><th className="th">Employee</th><th className="th">Description</th><th className="th">Date</th><th className="th">Category</th><th className="th">Paid by</th><th className="th">Remarks</th><th className="th text-right">Amount</th><th className="th">Status</th></tr>
+              </thead>
+              <tbody>
+                {rows.map((e) => (
+                  <tr key={e.id} className="cursor-pointer border-b border-border last:border-0 hover:bg-surface2" onClick={() => navigate(`/expenses/${e.id}`)}>
+                    <td className="td">{e.ownerName}</td>
+                    <td className="td font-medium">{e.description}</td>
+                    <td className="td text-muted">{fmtDate(e.expenseDate)}</td>
+                    <td className="td text-muted">{e.category}</td>
+                    <td className="td text-muted">{e.paidBy}</td>
+                    <td className="td max-w-40 truncate text-muted">{e.remarks || '—'}</td>
+                    <td className="td text-right font-semibold">{money(e.amount, e.currency)}{e.currency !== e.baseCurrency && <span className="block text-xs font-normal text-muted">≈ {money(e.amountInBase, e.baseCurrency)}</span>}</td>
+                    <td className="td"><StatusBadge status={e.status} /></td>
+                  </tr>
                 ))}
-              </div>
-            )}
+              </tbody>
+            </table>
           </div>
-        </div>
-      )}
-    </div>
+        )}
+      </div>
+    </>
   );
 }

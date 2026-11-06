@@ -1,52 +1,52 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { ToastProvider } from './context/ToastContext';
 import Layout from './components/Layout';
+import { Spinner } from './components/ui';
 import LoginPage from './pages/LoginPage';
 import SignupPage from './pages/SignupPage';
 import DashboardPage from './pages/DashboardPage';
 import ExpensesPage from './pages/ExpensesPage';
+import ExpenseDetailPage from './pages/ExpenseDetailPage';
 import ApprovalsPage from './pages/ApprovalsPage';
 import UsersPage from './pages/UsersPage';
-import NotificationsPage from './pages/NotificationsPage';
 import RulesPage from './pages/RulesPage';
-import './index.css';
 
-function ProtectedRoute({ children, roles }) {
+function Protected({ roles, children }) {
   const { user, loading } = useAuth();
-  if (loading) return <div className="flex items-center justify-center min-h-screen bg-bg"><div className="w-8 h-8 border-3 border-accent/30 border-t-accent rounded-full animate-spin"></div></div>;
-  if (!user) return <Navigate to="/login" />;
-  if (roles && !roles.includes(user.role)) return <Navigate to="/dashboard" />;
+  if (loading) return <Spinner className="min-h-screen items-center" />;
+  if (!user) return <Navigate to="/login" replace />;
+  if (roles && !roles.includes(user.role)) return <Navigate to="/dashboard" replace />;
   return children;
 }
 
-function AppRoutes() {
+function Public({ children }) {
   const { user, loading } = useAuth();
-  if (loading) return <div className="flex items-center justify-center min-h-screen bg-bg"><div className="w-8 h-8 border-3 border-accent/30 border-t-accent rounded-full animate-spin"></div></div>;
-
-  return (
-    <Routes>
-      <Route path="/login" element={user ? <Navigate to="/dashboard" /> : <LoginPage />} />
-      <Route path="/signup" element={user ? <Navigate to="/dashboard" /> : <SignupPage />} />
-      <Route path="/" element={<ProtectedRoute><Layout /></ProtectedRoute>}>
-        <Route index element={<Navigate to="/dashboard" />} />
-        <Route path="dashboard" element={<DashboardPage />} />
-        <Route path="expenses" element={<ExpensesPage />} />
-        <Route path="approvals" element={<ProtectedRoute roles={['ADMIN', 'MANAGER']}><ApprovalsPage /></ProtectedRoute>} />
-        <Route path="users" element={<ProtectedRoute roles={['ADMIN']}><UsersPage /></ProtectedRoute>} />
-        <Route path="rules" element={<ProtectedRoute roles={['ADMIN']}><RulesPage /></ProtectedRoute>} />
-        <Route path="notifications" element={<NotificationsPage />} />
-      </Route>
-      <Route path="*" element={<Navigate to="/dashboard" />} />
-    </Routes>
-  );
+  if (loading) return <Spinner className="min-h-screen items-center" />;
+  return user ? <Navigate to="/dashboard" replace /> : children;
 }
 
 export default function App() {
   return (
     <BrowserRouter>
-      <AuthProvider>
-        <AppRoutes />
-      </AuthProvider>
+      <ToastProvider>
+        <AuthProvider>
+          <Routes>
+            <Route path="/login" element={<Public><LoginPage /></Public>} />
+            <Route path="/signup" element={<Public><SignupPage /></Public>} />
+            <Route path="/" element={<Protected><Layout /></Protected>}>
+              <Route index element={<Navigate to="/dashboard" replace />} />
+              <Route path="dashboard" element={<DashboardPage />} />
+              <Route path="expenses" element={<ExpensesPage />} />
+              <Route path="expenses/:id" element={<ExpenseDetailPage />} />
+              <Route path="approvals" element={<Protected roles={['ADMIN', 'MANAGER']}><ApprovalsPage /></Protected>} />
+              <Route path="users" element={<Protected roles={['ADMIN']}><UsersPage /></Protected>} />
+              <Route path="rules" element={<Protected roles={['ADMIN']}><RulesPage /></Protected>} />
+            </Route>
+            <Route path="*" element={<Navigate to="/dashboard" replace />} />
+          </Routes>
+        </AuthProvider>
+      </ToastProvider>
     </BrowserRouter>
   );
 }

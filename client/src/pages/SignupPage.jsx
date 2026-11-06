@@ -1,105 +1,52 @@
-import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import api, { errMsg } from '../services/api';
+import { Field } from '../components/ui';
+import AuthShell from './AuthShell';
 
 export default function SignupPage() {
   const { signup } = useAuth();
-  const navigate = useNavigate();
-  const [form, setForm] = useState({ firstName: '', lastName: '', email: '', password: '', companyName: '', country: 'India' });
+  const [countries, setCountries] = useState([]);
+  const [form, setForm] = useState({ name: '', email: '', companyName: '', password: '', confirmPassword: '', country: '' });
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [loading, setLoading] = useState(false);
 
-  const countries = [
-    { name: 'India', flag: '🇮🇳', cur: 'INR ₹' },
-    { name: 'United States', flag: '🇺🇸', cur: 'USD $' },
-    { name: 'United Kingdom', flag: '🇬🇧', cur: 'GBP £' },
-    { name: 'Germany', flag: '🇪🇺', cur: 'EUR €' },
-    { name: 'Japan', flag: '🇯🇵', cur: 'JPY ¥' },
-    { name: 'Singapore', flag: '🇸🇬', cur: 'SGD S$' },
-    { name: 'Canada', flag: '🇨🇦', cur: 'CAD $' },
-    { name: 'Australia', flag: '🇦🇺', cur: 'AUD $' },
-  ];
+  useEffect(() => { api.get('/meta/countries').then((r) => setCountries(r.data)).catch(() => setError('Could not load countries — is the backend running?')); }, []);
+  const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
+  const picked = countries.find((c) => c.code === form.country);
 
-  const handleSubmit = async (e) => {
+  const submit = async (e) => {
     e.preventDefault();
     setError('');
-    setLoading(true);
-    try {
-      await signup(form);
-      navigate('/dashboard');
-    } catch (err) {
-      setError(err.response?.data?.error || 'Signup failed');
-    } finally {
-      setLoading(false);
-    }
+    if (form.password !== form.confirmPassword) return setError('Passwords do not match');
+    setBusy(true);
+    try { await signup(form); } catch (err) { setError(errMsg(err, 'Signup failed')); }
+    setBusy(false);
   };
 
-  const set = (k, v) => setForm({...form, [k]: v});
-
   return (
-    <div className="flex items-center justify-center min-h-screen p-6" style={{ background: 'radial-gradient(ellipse at 30% 20%, #1a1040 0%, #0f0f13 60%)' }}>
-      <div className="w-full max-w-[400px] bg-surface border border-border rounded-[20px] p-10 shadow-[0_40px_80px_rgba(0,0,0,0.5)] animate-fadeUp">
-        <div className="font-['Syne'] text-[22px] font-extrabold text-accent2 tracking-tight mb-8">
-          Expense<span className="text-text">Flow</span>
+    <AuthShell title="Create your company" subtitle="You'll be the admin. Add managers and employees afterwards.">
+      <form onSubmit={submit} className="space-y-4">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Your name"><input className="input" required value={form.name} onChange={set('name')} /></Field>
+          <Field label="Company name"><input className="input" value={form.companyName} onChange={set('companyName')} placeholder="Optional" /></Field>
         </div>
-
-        <h2 className="font-['Syne'] text-[28px] font-extrabold text-text mb-1.5">Create account</h2>
-        <p className="text-muted text-[13px] mb-7">Set up your company workspace</p>
-
-        {error && (
-          <div className="mb-4 p-3 rounded-lg bg-red/10 border border-red/20 text-red text-[13px]">{error}</div>
-        )}
-
-        <form onSubmit={handleSubmit}>
-          <div className="grid grid-cols-2 gap-4 mb-[18px]">
-            <div>
-              <label className="block text-[12px] font-medium text-muted mb-[7px] uppercase tracking-[0.5px]">First Name</label>
-              <input type="text" value={form.firstName} onChange={e => set('firstName', e.target.value)}
-                className="w-full bg-surface2 border border-border rounded-lg text-text py-[11px] px-[14px] text-[14px] outline-none focus:border-accent" placeholder="Arjun" required />
-            </div>
-            <div>
-              <label className="block text-[12px] font-medium text-muted mb-[7px] uppercase tracking-[0.5px]">Last Name</label>
-              <input type="text" value={form.lastName} onChange={e => set('lastName', e.target.value)}
-                className="w-full bg-surface2 border border-border rounded-lg text-text py-[11px] px-[14px] text-[14px] outline-none focus:border-accent" placeholder="Desai" required />
-            </div>
-          </div>
-
-          <div className="mb-[18px]">
-            <label className="block text-[12px] font-medium text-muted mb-[7px] uppercase tracking-[0.5px]">Email</label>
-            <input type="email" value={form.email} onChange={e => set('email', e.target.value)}
-              className="w-full bg-surface2 border border-border rounded-lg text-text py-[11px] px-[14px] text-[14px] outline-none focus:border-accent" placeholder="arjun@acme.com" required />
-          </div>
-
-          <div className="mb-[18px]">
-            <label className="block text-[12px] font-medium text-muted mb-[7px] uppercase tracking-[0.5px]">Company Name</label>
-            <input type="text" value={form.companyName} onChange={e => set('companyName', e.target.value)}
-              className="w-full bg-surface2 border border-border rounded-lg text-text py-[11px] px-[14px] text-[14px] outline-none focus:border-accent" placeholder="Acme Inc." required />
-          </div>
-
-          <div className="mb-[18px]">
-            <label className="block text-[12px] font-medium text-muted mb-[7px] uppercase tracking-[0.5px]">Company Country</label>
-            <select value={form.country} onChange={e => set('country', e.target.value)}
-              className="w-full bg-surface2 border border-border rounded-lg text-text py-[11px] px-[14px] text-[14px] outline-none focus:border-accent appearance-none">
-              {countries.map(c => <option key={c.name} value={c.name} className="bg-surface2">{c.flag} {c.name} ({c.cur})</option>)}
-            </select>
-          </div>
-
-          <div className="mb-[18px]">
-            <label className="block text-[12px] font-medium text-muted mb-[7px] uppercase tracking-[0.5px]">Password</label>
-            <input type="password" value={form.password} onChange={e => set('password', e.target.value)}
-              className="w-full bg-surface2 border border-border rounded-lg text-text py-[11px] px-[14px] text-[14px] outline-none focus:border-accent" placeholder="••••••••" minLength={6} required />
-          </div>
-
-          <button type="submit" disabled={loading}
-            className="w-full py-3 bg-accent text-white text-[14px] font-semibold rounded-lg cursor-pointer border-none transition-all hover:bg-[#6b5ee8] hover:-translate-y-[1px] disabled:opacity-50 mt-1.5">
-            {loading ? 'Creating...' : 'Create account & workspace'}
-          </button>
-        </form>
-
-        <div className="text-center mt-[22px] text-[13px] text-muted">
-          Already have an account? <Link to="/login" className="text-accent2 underline">Sign in</Link>
+        <Field label="Email"><input type="email" className="input" required value={form.email} onChange={set('email')} /></Field>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Password"><input type="password" className="input" required minLength={6} value={form.password} onChange={set('password')} /></Field>
+          <Field label="Confirm password"><input type="password" className="input" required value={form.confirmPassword} onChange={set('confirmPassword')} /></Field>
         </div>
-      </div>
-    </div>
+        <Field label="Country" hint={picked ? `Company base currency will be ${picked.currency}` : 'Your country sets the company base currency'}>
+          <select className="input" required value={form.country} onChange={set('country')}>
+            <option value="">Select a country…</option>
+            {countries.map((c) => <option key={c.code} value={c.code}>{c.name} ({c.currency})</option>)}
+          </select>
+        </Field>
+        {error && <p className="rounded-xl bg-red-soft px-3.5 py-2.5 text-sm text-red">{error}</p>}
+        <button className="btn-primary w-full" disabled={busy}>{busy ? 'Creating…' : 'Create account'}</button>
+        <p className="text-center text-sm text-muted">Already have an account? <Link to="/login" className="font-semibold text-accent hover:underline">Sign in</Link></p>
+      </form>
+    </AuthShell>
   );
 }

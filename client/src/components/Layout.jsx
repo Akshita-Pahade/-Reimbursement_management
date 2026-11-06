@@ -1,120 +1,155 @@
-import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { Bell, CheckSquare, LayoutDashboard, LogOut, Menu, Moon, Receipt, ScrollText, Sun, Users, KeyRound } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import NotificationBell from './NotificationBell';
-import {
-  LayoutDashboard,
-  Receipt,
-  CheckSquare,
-  Bell,
-  Users,
-  Settings
-} from 'lucide-react';
+import { useToast } from '../context/ToastContext';
+import api, { errMsg } from '../services/api';
+import { Field, Modal } from './ui';
+import { fmtDateTime } from '../lib/format';
 
-const navItems = [
-  { path: '/dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: ['ADMIN', 'MANAGER', 'EMPLOYEE'], section: 'Main' },
-  { path: '/expenses', label: 'Expenses', icon: Receipt, roles: ['ADMIN', 'MANAGER', 'EMPLOYEE'], section: 'Main' },
-  { path: '/approvals', label: 'Approvals', icon: CheckSquare, roles: ['ADMIN', 'MANAGER'], section: 'Main' },
-  { path: '/notifications', label: 'Notifications', icon: Bell, roles: ['ADMIN', 'MANAGER', 'EMPLOYEE'], section: 'Main' },
-  { path: '/users', label: 'Users', icon: Users, roles: ['ADMIN'], section: 'Admin' },
-  { path: '/rules', label: 'Approval Rules', icon: Settings, roles: ['ADMIN'], section: 'Admin' },
-];
+const ROLE_STYLE = { ADMIN: 'bg-accent-soft text-accent', MANAGER: 'bg-blue-soft text-blue', EMPLOYEE: 'bg-green-soft text-green' };
 
-export default function Layout() {
-  const { user, logout } = useAuth();
-  const location = useLocation();
+function NotificationBell() {
+  const [open, setOpen] = useState(false);
+  const [data, setData] = useState({ items: [], unread: 0 });
+  const ref = useRef();
   const navigate = useNavigate();
 
-  const filteredNav = navItems.filter(item => item.roles.includes(user?.role));
-  const sections = [...new Set(filteredNav.map(n => n.section))];
+  const load = () => api.get('/notifications').then((r) => setData(r.data)).catch(() => {});
+  useEffect(() => {
+    load();
+    const t = setInterval(load, 30000);
+    const close = (e) => ref.current && !ref.current.contains(e.target) && setOpen(false);
+    document.addEventListener('mousedown', close);
+    return () => { clearInterval(t); document.removeEventListener('mousedown', close); };
+  }, []);
 
-  const handleLogout = () => {
-    logout();
-    navigate('/login');
+  const toggle = async () => {
+    const next = !open;
+    setOpen(next);
+    if (next && data.unread) {
+      await api.post('/notifications/read-all').catch(() => {});
+      setTimeout(load, 1500);
+    }
   };
 
   return (
-    <div className="flex min-h-screen bg-bg">
-
-      {/* Sidebar */}
-      <aside className="w-[240px] min-h-screen bg-gradient-to-b from-[#0f0f1a] to-[#1a1a2e] border-r border-border flex flex-col shrink-0 p-4 pt-6">
-
-        {/* Logo */}
-        <div className="px-2 mb-8">
-          <div className="font-['Syne'] text-[18px] font-extrabold text-accent2 tracking-wide">
-            Expense<span className="text-white">Flow</span>
+    <div className="relative" ref={ref}>
+      <button className="btn-ghost relative !p-2.5" onClick={toggle} aria-label="Notifications">
+        <Bell size={18} />
+        {data.unread > 0 && <span className="absolute right-1.5 top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-red px-1 text-[10px] font-bold text-white">{data.unread}</span>}
+      </button>
+      {open && (
+        <div className="rise card absolute right-0 z-40 mt-2 w-80 overflow-hidden">
+          <div className="border-b border-border px-4 py-3 text-sm font-semibold">Notifications</div>
+          <div className="max-h-96 overflow-auto">
+            {data.items.length === 0 && <p className="px-4 py-8 text-center text-sm text-muted">You're all caught up.</p>}
+            {data.items.map((n) => (
+              <button key={n.id} onClick={() => { setOpen(false); n.expenseId && navigate(`/expenses/${n.expenseId}`); }}
+                className={`block w-full border-b border-border px-4 py-3 text-left text-sm last:border-0 hover:bg-surface2 ${n.read ? 'text-muted' : ''}`}>
+                <p>{n.message}</p>
+                <p className="mt-1 text-xs text-muted">{fmtDateTime(n.createdAt)}</p>
+              </button>
+            ))}
           </div>
-          <span className="text-[11px] text-muted tracking-wide">
-            {user?.company?.name || 'Workspace'}
-          </span>
         </div>
+      )}
+    </div>
+  );
+}
 
-        {/* Nav */}
-        <nav className="flex-1 mt-2">
-          {sections.map(section => (
-            <div key={section} className="mb-[26px]">
-              <div className="text-[11px] font-semibold uppercase tracking-[1.5px] text-[#6b6b7d] px-1 mb-[14px]">
-                {section}
-              </div>
+function PasswordModal({ onClose }) {
+  const toast = useToast();
+  const [f, setF] = useState({ currentPassword: '', newPassword: '' });
+  const [busy, setBusy] = useState(false);
+  const save = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await api.post('/auth/change-password', f);
+      toast.success('Password updated');
+      onClose();
+    } catch (err) { toast.error(errMsg(err)); }
+    setBusy(false);
+  };
+  return (
+    <Modal title="Change password" onClose={onClose}>
+      <form onSubmit={save} className="space-y-4">
+        <Field label="Current password"><input type="password" className="input" required value={f.currentPassword} onChange={(e) => setF({ ...f, currentPassword: e.target.value })} /></Field>
+        <Field label="New password" hint="At least 6 characters"><input type="password" className="input" required minLength={6} value={f.newPassword} onChange={(e) => setF({ ...f, newPassword: e.target.value })} /></Field>
+        <button className="btn-primary w-full" disabled={busy}>{busy ? 'Saving…' : 'Update password'}</button>
+      </form>
+    </Modal>
+  );
+}
 
-              {filteredNav
-                .filter(n => n.section === section)
-                .map(item => {
-                  const isActive = location.pathname === item.path;
-                  const Icon = item.icon;
+export default function Layout() {
+  const { user, logout } = useAuth();
+  const navigate = useNavigate();
+  const loc = useLocation();
+  const [dark, setDark] = useState(document.documentElement.classList.contains('dark'));
+  const [menu, setMenu] = useState(false);
+  const [pwd, setPwd] = useState(false);
 
-                  return (
-                    <Link
-                      key={item.path}
-                      to={item.path}
-                      className={`group flex items-center gap-[14px] px-3 py-2.5 rounded-[12px] mb-1.5 transition-all duration-200 no-underline
-                      ${isActive
-                          ? 'bg-[#261f4c] text-[#b3a8ff]'
-                          : 'text-[#d6d6e0] hover:bg-[#1f1f2e] hover:text-white'
-                        }`}
-                    >
-                      <div className={`w-[32px] h-[32px] rounded-[8px] flex items-center justify-center shrink-0 transition-colors
-                        ${isActive ? 'bg-[#5041a8] text-white shadow-sm' : 'bg-[#292936] text-[#868696] group-hover:bg-[#323240] group-hover:text-white'}`}>
-                        <Icon size={17} strokeWidth={isActive ? 2.5 : 2} />
-                      </div>
-                      <span className={`text-[15px] ${isActive ? 'font-semibold tracking-[0.2px]' : 'font-medium'}`}>{item.label}</span>
-                    </Link>
-                  );
-                })}
-            </div>
+  const toggleTheme = () => {
+    const next = !dark;
+    setDark(next);
+    document.documentElement.classList.toggle('dark', next);
+    try { localStorage.setItem('theme', next ? 'dark' : 'light'); } catch { /* ignore */ }
+  };
+
+  const nav = [
+    { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    { to: '/expenses', label: 'Expenses', icon: Receipt },
+    ...(user.role !== 'EMPLOYEE' ? [{ to: '/approvals', label: 'Approvals', icon: CheckSquare }] : []),
+    ...(user.role === 'ADMIN' ? [{ to: '/users', label: 'Users', icon: Users }, { to: '/rules', label: 'Approval rules', icon: ScrollText }] : []),
+  ];
+  const initials = user.name.split(' ').map((p) => p[0]).slice(0, 2).join('').toUpperCase();
+
+  return (
+    <div className="min-h-screen lg:flex">
+      {menu && <div className="fixed inset-0 z-30 bg-black/40 lg:hidden" onClick={() => setMenu(false)} />}
+      <aside className={`fixed inset-y-0 left-0 z-40 flex w-64 flex-col border-r border-border bg-surface p-4 backdrop-blur-xl transition-transform duration-500 lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 ${menu ? 'translate-x-0' : '-translate-x-full'}`}>
+        <div className="mb-8 flex items-center gap-2.5 px-3 pt-2">
+          <div>
+            <p className="text-lg font-bold leading-none tracking-tight">ExpenseFlow</p>
+            <p className="mt-1 max-w-[150px] truncate text-xs text-muted">{user.company.name}</p>
+          </div>
+        </div>
+        <nav className="flex flex-1 flex-col gap-1">
+          {nav.map(({ to, label, icon: Icon }) => (
+            <NavLink key={to} to={to} onClick={() => setMenu(false)}
+              className={({ isActive }) => `group flex items-center gap-3 rounded-xl border px-3 py-2.5 text-sm font-medium transition-all duration-300 ${isActive ? 'border-accent/30 bg-accent-soft text-accent' : 'border-transparent text-muted hover:translate-x-1 hover:bg-surface2 hover:text-text'}`}>
+              <Icon size={17} />{label}
+            </NavLink>
           ))}
         </nav>
-
-        {/* Footer */}
-        <div className="mt-auto pt-4 border-t border-border">
-
-          <div className="flex items-center gap-3 px-2 py-2">
-            <div className="w-9 h-9 rounded-full bg-gradient-to-br from-indigo-500 to-purple-500 flex items-center justify-center text-[13px] font-bold text-white">
-              {user?.firstName?.[0]}
-            </div>
-
-            <div className="min-w-0">
-              <div className="text-[13px] font-semibold truncate text-white">
-                {user?.firstName} {user?.lastName}
-              </div>
-              <div className="text-[11px] text-gray-400">
-                {user?.role}
-              </div>
-            </div>
-          </div>
-
-          <button
-            onClick={handleLogout}
-            className="w-full mt-3 px-4 py-2 rounded-xl bg-white/5 border border-white/10 text-white text-[13px] font-medium transition-all duration-200 hover:bg-red-500/10 hover:border-red-400 hover:text-red-400"
-          >
-            Sign out
-          </button>
+        <div className="rounded-xl border border-border bg-surface2 p-3 text-xs text-muted">
+          Base currency <span className="float-right font-bold text-text">{user.company.currency}</span>
         </div>
       </aside>
 
-      {/* Main */}
-      <main className="flex-1 overflow-auto p-8">
-        <Outlet />
-      </main>
+      <div className="min-w-0 flex-1">
+        <header className="sticky top-0 z-20 flex items-center justify-between border-b border-border bg-bg/70 px-4 py-3 backdrop-blur-xl lg:px-8">
+          <button className="btn-ghost !p-2.5 lg:hidden" onClick={() => setMenu(true)} aria-label="Menu"><Menu size={20} /></button>
+          <div className="hidden text-sm font-medium text-muted capitalize lg:block">{loc.pathname.split('/')[1] || 'dashboard'}</div>
+          <div className="flex items-center gap-1">
+            <button className="btn-ghost !p-2.5" onClick={toggleTheme} aria-label="Toggle theme">{dark ? <Sun size={18} /> : <Moon size={18} />}</button>
+            <NotificationBell />
+            <div className="ml-2 flex items-center gap-3 border-l border-border pl-4">
+              <div className="hidden text-right sm:block">
+                <p className="text-sm font-semibold leading-tight">{user.name}</p>
+                <span className={`mt-0.5 inline-block rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${ROLE_STYLE[user.role]}`}>{user.role}</span>
+              </div>
+              <div className="flex h-9 w-9 items-center justify-center rounded-full bg-accent text-sm font-bold text-white dark:text-slate-900">{initials}</div>
+              <button className="btn-ghost !p-2.5" onClick={() => setPwd(true)} aria-label="Change password" title="Change password"><KeyRound size={17} /></button>
+              <button className="btn-ghost !p-2.5" onClick={() => { logout(); navigate('/login'); }} aria-label="Sign out" title="Sign out"><LogOut size={17} /></button>
+            </div>
+          </div>
+        </header>
+        <main key={loc.pathname} className="rise mx-auto max-w-7xl p-4 lg:p-8"><Outlet /></main>
+      </div>
+      {pwd && <PasswordModal onClose={() => setPwd(false)} />}
     </div>
   );
 }

@@ -23,7 +23,11 @@ export default defineConfig([
       },
     },
     rules: {
-      'no-unused-vars': ['error', { varsIgnorePattern: '^[A-Z_]' }],
+      'no-unused-vars': ['error', { varsIgnorePattern: '^[A-Z_]', argsIgnorePattern: '^[A-Z_]' }],
+      // Context modules legitimately export a provider and its hook together.
+      'react-refresh/only-export-components': 'off',
+      // Fetch-on-mount effects set state after awaiting; the rule is too strict for that pattern.
+      'react-hooks/set-state-in-effect': 'off',
     },
   },
 ])
